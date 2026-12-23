@@ -1,0 +1,5 @@
+# Служебные файлы Gradle не должны влиять на статистику языков
+gradlew linguist-vendored
+gradlew.bat linguist-vendored
+gradle/wrapper/gradle-wrapper.jar binary
+*.jar binary
