@@ -1,0 +1,83 @@
+name: Auto-unpack ZIP
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "*.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: unpack-zip
+  cancel-in-progress: false
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find ZIP in repository root
+        id: find
+        run: |
+          ZIP=$(ls -1 ./*.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP" ]; then
+            echo "ZIP-архив в корне не найден, распаковывать нечего"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Найден архив: $ZIP"
+            echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Unpack archive into root
+        if: steps.find.outputs.found == 'true'
+        env:
+          ZIP: ${{ steps.find.outputs.zip }}
+        run: |
+          set -euo pipefail
+          TMP=$(mktemp -d)
+          unzip -q "$ZIP" -d "$TMP"
+
+          # Если внутри архива одна вложенная папка, поднимаем её содержимое в корень
+          SRC="$TMP"
+          ENTRIES=$(find "$TMP" -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$ENTRIES" -eq 1 ]; then
+            ONLY=$(find "$TMP" -mindepth 1 -maxdepth 1)
+            if [ -d "$ONLY" ]; then SRC="$ONLY"; fi
+          fi
+
+          # Точка в конце копирует и скрытые файлы (.github, .gitignore)
+          cp -a "$SRC"/. ./
+          rm -f "$ZIP"
+          rm -rf "$TMP"
+
+          if [ -f gradlew ]; then chmod +x gradlew; fi
+
+      - name: Commit and push to main
+        if: steps.find.outputs.found == 'true'
+        env:
+          ZIP: ${{ steps.find.outputs.zip }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Изменений нет, коммит не нужен"
+            exit 0
+          fi
+          git commit -m "Auto-unpack $(basename "$ZIP")"
+          git push origin HEAD:main
+
+      - name: Trigger build
+        # Пуш, сделанный GITHUB_TOKEN, не запускает другие workflow, поэтому сборку запускаем явно
+        if: steps.find.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
